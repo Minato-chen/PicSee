@@ -42,9 +42,22 @@ struct ImageViewerView: View {
     @State private var slideshowControlsVisible = true
     @State private var slideshowControlsHovered = false
     @State private var slideshowActivityID = 0
+    @State private var videoControlsVisible = true
+    @State private var videoControlsHovered = false
+    @State private var videoActivityID = 0
+    @State private var isVideoPlaying = false
+    @State private var isVideoScrubbing = false
 
     private var slideshowChromeVisible: Bool {
         !viewModel.slideshow.isActive || viewModel.slideshow.state == .paused || slideshowControlsVisible
+    }
+
+    private var videoChromeVisible: Bool {
+        !viewModel.isShowingVideo || !isVideoPlaying || videoControlsVisible || videoControlsHovered || isVideoScrubbing
+    }
+
+    private var chromeVisible: Bool {
+        slideshowChromeVisible && videoChromeVisible
     }
     private let hudPadding: CGFloat = 12
     private let navigationFadeDuration = 0.18
@@ -63,88 +76,112 @@ struct ImageViewerView: View {
         ZStack {
             Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
 
-            if let image = viewModel.image {
-                ImageCanvasView(
-                    image: image,
-                    imageURL: viewModel.currentURL,
-                    displayMode: viewModel.displayMode,
-                    defaultDisplayRequestID: viewModel.defaultDisplayRequestID,
-                    zoomScale: $viewModel.zoomScale,
-                    panOffset: $viewModel.panOffset,
-                    rotationDegrees: $viewModel.rotationDegrees,
-                    zoomRequest: $viewModel.zoomRequest,
-                    transformAnimationID: viewModel.transformAnimationID,
-                    navigationDirection: viewModel.navigationDirection,
-                    onPrevious: viewModel.navigateToPrevious,
-                    onNext: viewModel.navigateToNext,
-                    onRotateLeft: viewModel.rotateLeft,
-                    onRotateRight: viewModel.rotateRight,
-                    onZoomIn: viewModel.zoomIn,
-                    onZoomOut: viewModel.zoomOut,
-                    onReset: viewModel.resetViewTransform,
-                    onDefaultDisplayModeRequested: viewModel.applyDefaultDisplayMode,
-                    onClose: onCloseViewer,
-                    onZoomRequestHandled: viewModel.clearZoomRequest,
-                    onDisplayScaleChanged: {
-                        if abs(viewModel.displayScale - $0) > 0.0001 {
-                            viewModel.displayScale = $0
-                        }
-                    },
-                    titleBarVisible: titleBarVisible,
-                    fileInfoVisible: fileInfoVisible,
-                    toolbarVisible: toolbarVisible,
-                    imageParametersVisible: imageParametersVisible,
-                    onTitleBarVisibilityChanged: { visible in
-                        titleBarVisible = visible
-                        onTitleBarVisibilityChanged(visible)
-                    },
-                    onFileInfoVisibilityChanged: { visible in
-                        fileInfoVisible = visible
-                    },
-                    onToolbarVisibilityChanged: { visible in
-                        toolbarVisible = visible
-                    },
-                    onImageParametersVisibilityChanged: { visible in
-                        imageParametersVisible = visible
-                    },
-                    fixedWindowEnabled: fixedWindowEnabled,
-                    onFixedWindowChanged: { fixed in
-                        fixedWindowEnabled = fixed
-                        onFixedWindowChanged(fixed)
-                    },
-                    onCheckForUpdates: {
-                        guard let updateChecker,
-                              !isCheckingForUpdatesFromMenu,
-                              updateChecker.status != .downloading else { return }
-                        isCheckingForUpdatesFromMenu = true
-                        Task {
-                            defer { isCheckingForUpdatesFromMenu = false }
-                            latestVersionNoticeID = nil
-                            if await updateChecker.checkForUpdatesManually() {
-                                clipboardNoticeID = nil
-                                latestVersionNoticeID = UUID()
+            if viewModel.hasLoadedMedia {
+                Group {
+                    if let image = viewModel.image {
+                        ImageCanvasView(
+                            image: image,
+                            imageURL: viewModel.currentURL,
+                            displayMode: viewModel.displayMode,
+                            defaultDisplayRequestID: viewModel.defaultDisplayRequestID,
+                            zoomScale: $viewModel.zoomScale,
+                            panOffset: $viewModel.panOffset,
+                            rotationDegrees: $viewModel.rotationDegrees,
+                            zoomRequest: $viewModel.zoomRequest,
+                            transformAnimationID: viewModel.transformAnimationID,
+                            navigationDirection: viewModel.navigationDirection,
+                            onPrevious: viewModel.navigateToPrevious,
+                            onNext: viewModel.navigateToNext,
+                            onRotateLeft: viewModel.rotateLeft,
+                            onRotateRight: viewModel.rotateRight,
+                            onZoomIn: viewModel.zoomIn,
+                            onZoomOut: viewModel.zoomOut,
+                            onReset: viewModel.resetViewTransform,
+                            onDefaultDisplayModeRequested: viewModel.applyDefaultDisplayMode,
+                            onClose: onCloseViewer,
+                            onZoomRequestHandled: viewModel.clearZoomRequest,
+                            onDisplayScaleChanged: {
+                                if abs(viewModel.displayScale - $0) > 0.0001 {
+                                    viewModel.displayScale = $0
+                                }
+                            },
+                            titleBarVisible: titleBarVisible,
+                            fileInfoVisible: fileInfoVisible,
+                            toolbarVisible: toolbarVisible,
+                            imageParametersVisible: imageParametersVisible,
+                            onTitleBarVisibilityChanged: { visible in
+                                titleBarVisible = visible
+                                onTitleBarVisibilityChanged(visible)
+                            },
+                            onFileInfoVisibilityChanged: { visible in
+                                fileInfoVisible = visible
+                            },
+                            onToolbarVisibilityChanged: { visible in
+                                toolbarVisible = visible
+                            },
+                            onImageParametersVisibilityChanged: { visible in
+                                imageParametersVisible = visible
+                            },
+                            fixedWindowEnabled: fixedWindowEnabled,
+                            onFixedWindowChanged: { fixed in
+                                fixedWindowEnabled = fixed
+                                onFixedWindowChanged(fixed)
+                            },
+                            onCheckForUpdates: {
+                                guard let updateChecker,
+                                      !isCheckingForUpdatesFromMenu,
+                                      updateChecker.status != .downloading else { return }
+                                isCheckingForUpdatesFromMenu = true
+                                Task {
+                                    defer { isCheckingForUpdatesFromMenu = false }
+                                    latestVersionNoticeID = nil
+                                    if await updateChecker.checkForUpdatesManually() {
+                                        clipboardNoticeID = nil
+                                        latestVersionNoticeID = UUID()
+                                    }
+                                }
+                            },
+                            windowLongPressEnabled: screenshotDocument == nil,
+                            canTrashImage: viewModel.canTrashCurrentImage,
+                            canUndoDeletion: viewModel.canUndoDeletion,
+                            onTrashImage: onRequestDeletion,
+                            onUndoDeletion: viewModel.undoDeletion,
+                            slideshow: viewModel.slideshow,
+                            onStartSlideshow: viewModel.startSlideshow
+                        )
+                        .id(viewModel.sessionID)
+                    } else if let video = viewModel.video {
+                        ZStack {
+                            VideoPlayerView(
+                                url: video.url,
+                                controller: viewModel.videoPlayback,
+                                onTogglePlayPause: viewModel.toggleVideoPlayback,
+                                onToggleFullScreen: onToggleFullScreen
+                            )
+                            if !isVideoPlaying {
+                                VideoCenterPlayButton(
+                                    titleBarVisible: titleBarVisible,
+                                    action: viewModel.toggleVideoPlayback
+                                )
+                                .transition(.opacity)
                             }
                         }
-                    },
-                    windowLongPressEnabled: screenshotDocument == nil,
-                    canTrashImage: viewModel.canTrashCurrentImage,
-                    canUndoDeletion: viewModel.canUndoDeletion,
-                    onTrashImage: onRequestDeletion,
-                    onUndoDeletion: viewModel.undoDeletion,
-                    slideshow: viewModel.slideshow,
-                    onStartSlideshow: viewModel.startSlideshow
-                )
-                .id(viewModel.sessionID)
+                        .animation(.easeInOut(duration: navigationFadeDuration), value: isVideoPlaying)
+                        .id(viewModel.sessionID)
+                    }
+                }
                 .overlay(alignment: closeButtonOnLeft ? .topTrailing : .topLeading) {
-                    if !titleBarVisible && screenshotDocument == nil && slideshowChromeVisible {
+                    if !titleBarVisible && screenshotDocument == nil && chromeVisible {
                         HStack(spacing: 8) {
-                            Text(viewModel.zoomPercentageText)
-                                .font(.system(size: 13, weight: .semibold))
-                                .fixedSize()
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .background(.black.opacity(0.42), in: Capsule())
+                            if !viewModel.isShowingVideo {
+                                Text(viewModel.zoomPercentageText)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .fixedSize()
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(.black.opacity(0.42), in: Capsule())
+                            }
 
                             if fileInfoVisible, let imageMetadataText = viewModel.imageMetadataText {
                                 Text(imageMetadataText)
@@ -166,7 +203,7 @@ struct ImageViewerView: View {
                 .overlay {
                     ViewerBottomControlsLayout(inset: hudPadding) {
                         ZStack {
-                            if let updateChecker, !viewModel.slideshow.isActive {
+                            if let updateChecker, !viewModel.slideshow.isActive, chromeVisible {
                                 UpdatePromptView(
                                     updateChecker: updateChecker,
                                     isCheckingFromMenu: isCheckingForUpdatesFromMenu
@@ -183,7 +220,7 @@ struct ImageViewerView: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if screenshotDocument == nil, slideshowChromeVisible, imageParametersVisible {
+                    if screenshotDocument == nil, !viewModel.isShowingVideo, chromeVisible, imageParametersVisible {
                         imageInfoPanel
                             .frame(maxHeight: max(0, viewerHeight / 2 - hudPadding))
                             .padding(.trailing, ImageParametersPanelLayout.trailingPadding)
@@ -193,8 +230,8 @@ struct ImageViewerView: View {
                 .overlay {
                     GeometryReader { geometry in
                         imageNavigationControls(viewerWidth: geometry.size.width)
-                            .opacity(screenshotDocument == nil && slideshowChromeVisible ? 1 : 0)
-                            .allowsHitTesting(screenshotDocument == nil && slideshowChromeVisible)
+                            .opacity(screenshotDocument == nil && chromeVisible ? 1 : 0)
+                            .allowsHitTesting(screenshotDocument == nil && chromeVisible)
                             .onAppear { viewerHeight = geometry.size.height }
                             .onChange(of: geometry.size.height) { _, newValue in
                                 viewerHeight = newValue
@@ -206,6 +243,7 @@ struct ImageViewerView: View {
                     switch phase {
                     case .active(let location):
                         revealSlideshowControls()
+                        revealVideoControls()
                         pointerX = location.x
                     case .ended:
                         pointerX = nil
@@ -266,7 +304,7 @@ struct ImageViewerView: View {
             }
         }
         .overlay(alignment: closeButtonOnLeft ? .topLeading : .topTrailing) {
-            if !titleBarVisible && screenshotDocument == nil && slideshowChromeVisible {
+            if !titleBarVisible && screenshotDocument == nil && chromeVisible {
                 Button(action: onCloseViewer) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .bold))
@@ -363,12 +401,26 @@ struct ImageViewerView: View {
             toolbarPointerY = nil
             slideshowControlsHovered = false
             slideshowControlsVisible = true
+            videoControlsHovered = false
+            videoControlsVisible = true
         }
-        .onChange(of: viewModel.currentURL) { _, _ in closeScreenshot() }
+        .onChange(of: viewModel.currentURL) { _, _ in
+            closeScreenshot()
+            videoControlsHovered = false
+            videoControlsVisible = true
+        }
         // AppKit temporarily detaches this view during native full-screen changes.
         // WindowDelegate owns stopping playback when the window actually closes.
         .onDisappear { closeScreenshot() }
         .onChange(of: viewModel.slideshow.state) { _, _ in revealSlideshowControls() }
+        .onReceive(viewModel.videoPlayback.$isPlaying) { playing in
+            isVideoPlaying = playing
+            revealVideoControls()
+        }
+        .onReceive(viewModel.videoPlayback.$isScrubbing) { scrubbing in
+            isVideoScrubbing = scrubbing
+            if !scrubbing { revealVideoControls() }
+        }
         .task(id: slideshowActivityID) {
             guard viewModel.slideshow.state == .playing else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -377,12 +429,21 @@ struct ImageViewerView: View {
                 slideshowControlsVisible = false
             }
         }
+        .task(id: videoActivityID) {
+            guard viewModel.isShowingVideo, isVideoPlaying else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard !Task.isCancelled, !videoControlsHovered, !isVideoScrubbing else { return }
+            withAnimation(.easeInOut(duration: navigationFadeDuration)) {
+                videoControlsVisible = false
+            }
+        }
         .alert(L10n.text("无法开始截图"), isPresented: Binding(
             get: { screenshotError != nil }, set: { if !$0 { screenshotError = nil } }
         )) {
             Button(L10n.text("好")) { screenshotError = nil }
         } message: { Text(screenshotError ?? "") }
         .animation(.easeInOut(duration: navigationFadeDuration), value: toolbarEffectivelyVisible)
+        .animation(.easeInOut(duration: navigationFadeDuration), value: videoChromeVisible)
         .task {
             if let updateChecker {
                 await updateChecker.checkForUpdatesIfNeeded()
@@ -424,6 +485,12 @@ struct ImageViewerView: View {
         slideshowActivityID += 1
     }
 
+    private func revealVideoControls() {
+        guard viewModel.isShowingVideo else { return }
+        videoControlsVisible = true
+        videoActivityID += 1
+    }
+
     private func setImageParametersVisible(_ visible: Bool) {
         imageParametersVisible = visible
         ViewerOverlayPreference.setImageParametersVisible(visible)
@@ -444,7 +511,23 @@ struct ImageViewerView: View {
 
     @ViewBuilder
     private var viewerControls: some View {
-        if viewModel.slideshow.isActive {
+        if viewModel.isShowingVideo {
+            if videoChromeVisible {
+                VideoControlBar(
+                    controller: viewModel.videoPlayback,
+                    isAlwaysOnTop: preferences.snapshot.alwaysOnTopEnabled,
+                    onToggleAlwaysOnTop: {
+                        preferences.set(\.alwaysOnTopEnabled, to: !preferences.snapshot.alwaysOnTopEnabled)
+                    },
+                    isFullScreen: isFullScreen,
+                    onToggleFullScreen: onToggleFullScreen
+                )
+                .onHover { hovering in
+                    videoControlsHovered = hovering
+                    revealVideoControls()
+                }
+            }
+        } else if viewModel.slideshow.isActive {
             if slideshowChromeVisible {
                 SlideshowControls(
                     slideshow: viewModel.slideshow,
@@ -743,6 +826,20 @@ private struct ImageParametersPanel: View {
 }
 
 enum PicSeeResourceBundle {
+    static func image(named name: String) -> NSImage? {
+        if let url = url(
+            forResource: name,
+            withExtension: "svg",
+            subdirectory: "Phosphor.xcassets/\(name).imageset"
+        ), let image = NSImage(contentsOf: url) {
+            return image
+        }
+        guard let image = candidateBundles.compactMap({ $0.image(forResource: NSImage.Name(name)) }).first else {
+            return nil
+        }
+        return (image.copy() as? NSImage) ?? image
+    }
+
     static func url(forResource name: String, withExtension fileExtension: String, subdirectory: String) -> URL? {
         candidateBundles.compactMap {
             $0.url(forResource: name, withExtension: fileExtension, subdirectory: subdirectory)

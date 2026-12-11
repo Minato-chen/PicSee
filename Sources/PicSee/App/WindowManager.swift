@@ -276,7 +276,7 @@ final class WindowManager {
             window.makeKeyAndOrderFront(nil)
             if state.minimized { window.miniaturize(nil) }
         }
-        if model.image != nil {
+        if model.hasLoadedMedia {
             DispatchQueue.main.async(execute: restore)
         } else {
             updateRestoreObserver = model.$isImageLoading.filter { !$0 }.first().sink { _ in
@@ -302,7 +302,7 @@ final class WindowManager {
         pendingOpenURL = url
         guard window.attachedSheet == nil, !isConfirmingReplacement else { return }
         pendingOpenURL = nil
-        if url.standardizedFileURL == viewModel.currentURL, viewModel.image != nil, !viewModel.isFolderEmpty {
+        if url.standardizedFileURL == viewModel.currentURL, viewModel.hasLoadedMedia, !viewModel.isFolderEmpty {
             viewModel.openImage(url)
             return
         }
@@ -355,11 +355,11 @@ final class WindowManager {
                 }
             )
         )
-        let deferInitialPresentation = viewModel.image == nil &&
+        let deferInitialPresentation = !viewModel.hasLoadedMedia &&
             AutomaticWindowSizePreference.isEnabled() && !WindowFramePreference.isFixedEnabled()
         let titleBarVisible = ViewerTitleBarPreference.isVisible()
         let styleMask = ViewerTitleBarPreference.styleMask(titleBarVisible: titleBarVisible)
-        let initialContentFrame = initialWindowContentFrame(for: viewModel.image, styleMask: styleMask)
+        let initialContentFrame = initialWindowContentFrame(for: viewModel.mediaPixelSize, styleMask: styleMask)
         let suitableWindowFrame = NSWindow.frameRect(forContentRect: initialContentFrame, styleMask: styleMask)
         let initialWindowFrame = self.initialWindowFrame(
             contentFrame: initialContentFrame,
@@ -386,9 +386,9 @@ final class WindowManager {
             onFixedWindowChanged: { [weak self, weak window] fixed in
                 guard let self, let window else { return }
                 self.applyFixedWindowState(fixed, to: window)
-                if !fixed, let image = self.currentViewModel?.image {
+                if !fixed, let pixelSize = self.currentViewModel?.mediaPixelSize {
                     self.automaticSizingPausedByUser = false
-                    self.resizeWindowToImage(image, in: window)
+                    self.resizeWindowToMedia(pixelSize: pixelSize, in: window)
                 }
             },
             onRequestDeletion: { [weak self, weak window, weak viewModel] in
@@ -420,9 +420,9 @@ final class WindowManager {
             window.updateImageTitle(from: viewModel, titleBarVisible: ViewerTitleBarPreference.isVisible())
         }
         titleObserver = viewModel.$currentURL
-            .combineLatest(viewModel.$displayScale, viewModel.$image)
+            .combineLatest(viewModel.$displayScale, viewModel.$image, viewModel.$video)
             .receive(on: RunLoop.main)
-            .sink { _, _, _ in updateTitle() }
+            .sink { _, _, _, _ in updateTitle() }
         window.isMovableByWindowBackground = false
         window.isOpaque = true
         window.backgroundColor = .windowBackgroundColor
@@ -449,9 +449,9 @@ final class WindowManager {
             .sink { [weak self, weak window, weak viewModel] enabled in
                 guard let self, let window, let viewModel else { return }
                 self.applyFixedWindowState(WindowFramePreference.isFixedEnabled(), to: window)
-                if enabled, let image = viewModel.image {
+                if enabled, let pixelSize = viewModel.mediaPixelSize {
                     self.automaticSizingPausedByUser = false
-                    self.resizeWindowToImage(image, in: window)
+                    self.resizeWindowToMedia(pixelSize: pixelSize, in: window)
                 }
             }
         automaticDisplayModeObserver = ViewerPreferences.shared.$snapshot
@@ -459,28 +459,31 @@ final class WindowManager {
             .sink { [weak self, weak window] _ in
                 DispatchQueue.main.async { [weak self, weak window] in
                     guard let self, let window, self.currentWindow === window,
-                          let image = self.currentViewModel?.image else { return }
+                          let pixelSize = self.currentViewModel?.mediaPixelSize else { return }
                     self.automaticSizingPausedByUser = false
-                    self.resizeWindowToImage(image, in: window)
+                    self.resizeWindowToMedia(pixelSize: pixelSize, in: window)
                 }
             }
-        automaticImageObserver = viewModel.$image.compactMap { $0 }
-            .sink { [weak self, weak window, weak viewModel] image in
+        automaticImageObserver = viewModel.$mediaLoadResult.compactMap { $0 }
+            .sink { [weak self, weak window, weak viewModel] result in
+                guard result.succeeded else { return }
                 let shouldAnimate = self?.hasPresentedInitialImage == true
                 self?.hasPresentedInitialImage = true
                 // The queued restore can finish before the background image's resize runs.
                 if let restoreURL = self?.updateViewerRestoreURL, viewModel?.currentURL == restoreURL { return }
                 DispatchQueue.main.async { [weak self, weak window] in
                     guard let self, let window, self.currentWindow === window else { return }
-                    self.resizeWindowToImage(image, in: window, animate: shouldAnimate)
+                    if let pixelSize = result.pixelSize {
+                        self.resizeWindowToMedia(pixelSize: pixelSize, in: window, animate: shouldAnimate)
+                    }
                     if deferInitialPresentation && !window.isVisible {
                         if presentsWindow { self.bringViewerToFront(window) }
                     }
                 }
             }
         if deferInitialPresentation {
-            initialImageFailureObserver = viewModel.$image.dropFirst()
-                .filter { $0 == nil }.first()
+            initialImageFailureObserver = viewModel.$mediaLoadResult.compactMap { $0 }
+                .filter { !$0.succeeded }.first()
                 .sink { [weak self, weak window] _ in
                     DispatchQueue.main.async { [weak self, weak window] in
                         guard let self, let window, self.currentWindow === window,
@@ -500,16 +503,17 @@ final class WindowManager {
         applyWindowShape(to: window, titleBarVisible: titleBarVisible)
         installKeyboardMonitor(for: viewModel)
 
-        if viewModel.image == nil {
-            initialImageObserver = viewModel.$image.compactMap { $0 }.first()
-                .sink { [weak self, weak window] image in
+        if !viewModel.hasLoadedMedia {
+            initialImageObserver = viewModel.$mediaLoadResult.compactMap { $0 }
+                .filter(\.succeeded).compactMap(\.pixelSize).first()
+                .sink { [weak self, weak window] pixelSize in
                     DispatchQueue.main.async { [weak self, weak window] in
                         guard let self, let window, self.currentWindow === window,
                               window.frame == initialWindowFrame,
                               !AutomaticWindowSizePreference.isEnabled(),
                               !WindowFramePreference.isFixedEnabled(),
                               !window.styleMask.contains(.fullScreen) else { return }
-                        let frame = self.initialWindowContentFrame(for: image, styleMask: window.styleMask)
+                        let frame = self.initialWindowContentFrame(for: pixelSize, styleMask: window.styleMask)
                         let sized = self.initialWindowFrame(contentFrame: frame, styleMask: window.styleMask)
                         window.setFrame(sized, display: true)
                         window.fallbackFrameForTemporaryDesktopFullScreen = sized
@@ -556,6 +560,7 @@ final class WindowManager {
             },
             onClose: { [weak self, weak window, weak viewModel] in
                 viewModel?.slideshow.stop()
+                viewModel?.stopVideoPlayback()
                 if let self, let window {
                     self.saveWindowFrame(window)
                 }
@@ -591,8 +596,8 @@ final class WindowManager {
                 self.restoreStyleMaskAfterFullScreen(to: window)
                 updateTitle()
                 // Navigation in full screen defers sizing until the normal frame is restored.
-                if let image = self.currentViewModel?.image {
-                    self.resizeWindowToImage(image, in: window)
+                if let pixelSize = self.currentViewModel?.mediaPixelSize {
+                    self.resizeWindowToMedia(pixelSize: pixelSize, in: window)
                 }
             },
             onFailToEnterFullScreen: { [weak window] in
@@ -605,20 +610,20 @@ final class WindowManager {
         objc_setAssociatedObject(window, &Self.delegateAssociationKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
-    private func initialWindowContentFrame(for image: NSImage?, styleMask: NSWindow.StyleMask) -> NSRect {
+    private func initialWindowContentFrame(for pixelSize: CGSize?, styleMask: NSWindow.StyleMask) -> NSRect {
         guard let screen = screenGeometry(for: nil) else {
             return NSRect(x: 0, y: 0, width: 1000, height: 760)
         }
 
         let availableContentFrame = NSWindow.contentRect(forFrameRect: screen.visibleFrame, styleMask: styleMask)
         if AutomaticWindowSizePreference.isEnabled(), !WindowFramePreference.isFixedEnabled(),
-           let image, let imageSize = ImageExporter.pixelSize(of: image),
-           let frame = WindowPlacement.automaticFrame(for: imageSize, in: availableContentFrame,
+           let pixelSize,
+           let frame = WindowPlacement.automaticFrame(for: pixelSize, in: availableContentFrame,
                                                      backingScale: screen.backingScale,
-                                                     displayMode: ImageDisplayPreference.mode()) {
+                                                     displayMode: currentViewModel?.isShowingVideo == true ? .fitWindow : ImageDisplayPreference.mode()) {
             return frame
         }
-        return WindowPlacement.frame(for: image.flatMap { ImageExporter.pixelSize(of: $0) },
+        return WindowPlacement.frame(for: pixelSize,
                                      in: availableContentFrame, backingScale: screen.backingScale)
     }
 
@@ -628,7 +633,7 @@ final class WindowManager {
         return (screen.visibleFrame, screen.backingScaleFactor)
     }
 
-    private func resizeWindowToImage(_ image: NSImage, in window: NSWindow, animate: Bool = true) {
+    private func resizeWindowToMedia(pixelSize: CGSize, in window: NSWindow, animate: Bool = true) {
         guard AutomaticWindowSizePreference.isEnabled(),
               !WindowFramePreference.isFixedEnabled(), !automaticSizingPausedByUser,
               updateViewerRestoreURL == nil,
@@ -636,14 +641,16 @@ final class WindowManager {
               !window.styleMask.contains(.fullScreen), window.attachedSheet == nil,
               (window as? ViewerWindow)?.isTemporaryDesktopFullScreenActive != true,
               currentViewModel?.isScreenshotEditing != true,
-              let screen = screenGeometry(for: window),
-              let imageSize = currentViewModel?.imagePixelSize ?? ImageExporter.pixelSize(of: image) else { return }
+              let screen = screenGeometry(for: window) else { return }
+        let mediaSize = currentViewModel?.mediaPixelSize ?? pixelSize
         let availableContentFrame = NSWindow.contentRect(forFrameRect: screen.visibleFrame, styleMask: window.styleMask)
         let rotation = currentViewModel?.rotationDegrees ?? 0
-        let orientedSize = rotation % 180 == 0 ? imageSize : NSSize(width: imageSize.height, height: imageSize.width)
+        let orientedSize = rotation % 180 == 0 ? mediaSize : NSSize(width: mediaSize.height, height: mediaSize.width)
+        let displayMode: ImageDisplayMode = currentViewModel?.isShowingVideo == true
+            ? .fitWindow : (currentViewModel?.displayMode ?? ImageDisplayPreference.mode())
         guard let contentFrame = WindowPlacement.automaticFrame(for: orientedSize, in: availableContentFrame,
                                                                backingScale: screen.backingScale,
-                                                               displayMode: currentViewModel?.displayMode ?? ImageDisplayPreference.mode()) else { return }
+                                                               displayMode: displayMode) else { return }
         let targetSize = NSWindow.frameRect(forContentRect: contentFrame, styleMask: window.styleMask).size
         let centered = NSRect(x: window.frame.midX - targetSize.width / 2,
                               y: window.frame.midY - targetSize.height / 2,
@@ -837,7 +844,8 @@ final class WindowManager {
                 isRepeat: event.isARepeat,
                 slideshowActive: viewModel?.slideshow.isActive == true,
                 isFullScreen: window.styleMask.contains(.fullScreen)
-                    || (window as? ViewerWindow)?.isTemporaryDesktopFullScreenActive == true
+                    || (window as? ViewerWindow)?.isTemporaryDesktopFullScreenActive == true,
+                isVideo: viewModel?.isShowingVideo == true
             ) {
             case .trash:
                 if let viewModel {
@@ -876,6 +884,9 @@ final class WindowManager {
             case .toggleSlideshowPause:
                 viewModel?.slideshow.togglePause()
                 return nil
+            case .toggleVideoPlayPause:
+                viewModel?.toggleVideoPlayback()
+                return nil
             case .endSlideshow:
                 viewModel?.slideshow.stop()
                 return nil
@@ -897,6 +908,7 @@ final class WindowManager {
                 window.toggleFullScreen(nil)
                 return nil
             case .toggleImageParameters:
+                guard viewModel?.image != nil else { return event }
                 NotificationCenter.default.post(name: ViewerOverlayPreference.toggleImageParametersNotification, object: window)
                 return nil
             case .printImage:
@@ -906,6 +918,7 @@ final class WindowManager {
                                      title: viewModel.currentURL.lastPathComponent, in: window)
                 return nil
             case .screenshot:
+                guard viewModel?.image != nil else { return event }
                 NotificationCenter.default.post(name: ViewerOverlayPreference.beginScreenshotNotification, object: window)
                 return nil
             case .none:

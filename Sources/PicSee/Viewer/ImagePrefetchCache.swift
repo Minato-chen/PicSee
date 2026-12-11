@@ -84,7 +84,9 @@ final class ImagePrefetchCache {
     }
 
     func prefetch(_ url: URL?) {
-        guard let url = url?.standardizedFileURL, url != displayed?.url,
+        guard let url = url?.standardizedFileURL,
+              !FolderImageNavigator.isVideo(url),
+              url != displayed?.url,
               byteLimit > 0 else { cancelPrefetch(); return }
         if cached(url) != nil { cancelPrefetch(); return }
         if speculative?.url == url { return }

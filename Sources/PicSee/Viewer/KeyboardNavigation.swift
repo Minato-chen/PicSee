@@ -9,6 +9,7 @@ enum KeyboardNavigation {
         case zoomIn
         case zoomOut
         case toggleSlideshowPause
+        case toggleVideoPlayPause
         case endSlideshow
         case exitFullScreen
         case quit
@@ -22,7 +23,7 @@ enum KeyboardNavigation {
         case none
     }
 
-    static func action(for keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], charactersIgnoringModifiers: String? = nil, isRepeat: Bool = false, slideshowActive: Bool = false, isFullScreen: Bool = false) -> Action {
+    static func action(for keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], charactersIgnoringModifiers: String? = nil, isRepeat: Bool = false, slideshowActive: Bool = false, isFullScreen: Bool = false, isVideo: Bool = false) -> Action {
         let commandModifiers = modifiers.intersection([.command, .control, .option, .shift])
         if commandModifiers == [.control, .command], keyCode == 17 {
             return isRepeat ? .none : .toggleAlwaysOnTop
@@ -69,7 +70,9 @@ enum KeyboardNavigation {
         case 124, 125:
             return .next
         case 49:
-            return isRepeat ? .none : (slideshowActive ? .toggleSlideshowPause : .quit)
+            if isRepeat { return .none }
+            if slideshowActive { return .toggleSlideshowPause }
+            return isVideo ? .toggleVideoPlayPause : .quit
         case 53:
             if isRepeat { return .none }
             if slideshowActive { return .endSlideshow }

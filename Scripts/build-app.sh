@@ -138,6 +138,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
                 <string>com.ilm.openexr-image</string>
                 <string>public.radiance</string>
                 <string>public.jpeg-xl</string>
+                <string>public.mpeg-4</string>
+                <string>com.apple.quicktime-movie</string>
+                <string>com.apple.m4v-video</string>
             </array>
             <key>CFBundleTypeExtensions</key>
             <array>
@@ -188,6 +191,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
                 <string>exr</string>
                 <string>hdr</string>
                 <string>jxl</string>
+                <string>mp4</string>
+                <string>mov</string>
+                <string>m4v</string>
             </array>
         </dict>
     </array>

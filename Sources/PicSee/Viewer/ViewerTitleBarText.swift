@@ -6,22 +6,23 @@ enum ViewerTitleBarText {
         filename: String,
         fileSize: String?,
         pixelSize: String?,
-        zoom: String,
+        zoom: String?,
         frameWidth: CGFloat,
         styleMask: NSWindow.StyleMask
     ) -> String {
         let separator = " | "
         let details = [fileSize, pixelSize, zoom].compactMap { $0 }.joined(separator: separator)
-        let fullTitle = filename + separator + details
+        let fullTitle = details.isEmpty ? filename : filename + separator + details
 
         func fits(_ title: String) -> Bool {
             NSWindow.minFrameWidth(withTitle: title, styleMask: styleMask) <= frameWidth
         }
 
         if frameWidth == .infinity || fits(fullTitle) { return fullTitle }
+        if details.isEmpty { return filename }
         if !fits(details) {
             let compactDetails = [pixelSize, zoom].compactMap { $0 }.joined(separator: separator)
-            return fits(compactDetails) ? compactDetails : pixelSize ?? zoom
+            return !compactDetails.isEmpty && fits(compactDetails) ? compactDetails : pixelSize ?? zoom ?? filename
         }
 
         let ellipsis = "…"

@@ -27,10 +27,7 @@ enum PhosphorImages {
 
     private static let contextMenuImages: [String: NSImage] =
         Dictionary(uniqueKeysWithValues: Set(contextMenuNames.values).map { name in
-            guard let url = PicSeeResourceBundle.url(
-                forResource: name, withExtension: "svg",
-                subdirectory: "Phosphor.xcassets/\(name).imageset"
-            ), let image = NSImage(contentsOf: url) else {
+            guard let image = PicSeeResourceBundle.image(named: name) else {
                 preconditionFailure("Missing Phosphor menu icon: \(name)")
             }
             // Keep the library's common vector canvas and native proportions.
@@ -41,10 +38,7 @@ enum PhosphorImages {
 
     private static let settingsImages: [String: NSImage] =
         Dictionary(uniqueKeysWithValues: ["images-bold", "monitor-bold", "sun-fill", "info-fill"].map { name in
-            guard let url = PicSeeResourceBundle.url(
-                forResource: name, withExtension: "svg",
-                subdirectory: "Phosphor.xcassets/\(name).imageset"
-            ), let image = NSImage(contentsOf: url) else {
+            guard let image = PicSeeResourceBundle.image(named: name) else {
                 preconditionFailure("Missing Phosphor settings icon: \(name)")
             }
             image.isTemplate = true
@@ -63,20 +57,14 @@ enum PhosphorImages {
     }
 
     static let trash: NSImage = {
-        guard let url = PicSeeResourceBundle.url(
-            forResource: "trash", withExtension: "svg",
-            subdirectory: "Phosphor.xcassets/trash.imageset"
-        ), let image = NSImage(contentsOf: url) else {
+        guard let image = PicSeeResourceBundle.image(named: "trash") else {
             preconditionFailure("Missing Phosphor trash icon")
         }
         return image
     }()
 
     static let check: NSImage = {
-        guard let url = PicSeeResourceBundle.url(
-            forResource: "check-bold", withExtension: "svg",
-            subdirectory: "Phosphor.xcassets/check-bold.imageset"
-        ), let image = NSImage(contentsOf: url) else {
+        guard let image = PicSeeResourceBundle.image(named: "check-bold") else {
             preconditionFailure("Missing Phosphor check-bold icon")
         }
         return image

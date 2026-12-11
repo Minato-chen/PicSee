@@ -9,21 +9,40 @@ struct ImageZoomRequest: Equatable {
     let multiplier: CGFloat
 }
 
+struct MediaLoadResult: Equatable {
+    let id: Int
+    let succeeded: Bool
+    let pixelSize: CGSize?
+}
+
+private enum LoadedMedia: Sendable {
+    case image(LoadedImage)
+    case video(LoadedVideo)
+}
+
 @MainActor
 final class ImageViewerViewModel: ObservableObject {
     @Published private(set) var sessionID = UUID()
     @Published private(set) var currentURL: URL
     @Published private(set) var isImageLoading = false
     @Published private(set) var image: NSImage?
+    @Published private(set) var video: LoadedVideo?
+    @Published private(set) var mediaLoadResult: MediaLoadResult?
+    var hasLoadedMedia: Bool { image != nil || video != nil }
+    var isShowingVideo: Bool { video != nil }
+    var mediaPixelSize: CGSize? { loadedPixelSize ?? image.flatMap(ImageExporter.pixelSize(of:)) }
+    let videoPlayback = VideoPlaybackController()
     private var loadedMetadata: ImageParameterMetadata?
     private var loadedByteCount: Int64?
     private var loadedPixelSize: CGSize?
     var imagePixelSize: CGSize? { loadedPixelSize }
     private let loadingMode: ImageLoadingMode
     private let readImage: @Sendable (URL) async -> LoadedImage?
+    private let readVideo: @Sendable (URL) async -> LoadedVideo?
     private let prefetchCache: ImagePrefetchCache
     private var imageLoadTask: Task<Void, Never>?
     private var imageLoadRevision = 0
+    private var nextMediaLoadResultID = 0
     private var requestedURL: URL?
 
     @Published private var imageOpenFailed = false
@@ -77,11 +96,13 @@ final class ImageViewerViewModel: ObservableObject {
         slideshow: SlideshowController = SlideshowController(),
         readImage: @escaping @Sendable (URL) async -> LoadedImage? = ImageLoadWorker.load,
         prefetchImage: @escaping @Sendable (URL, Int) async -> LoadedImage? = ImageLoadWorker.prefetch,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        readVideo: @escaping @Sendable (URL) async -> LoadedVideo? = LoadedVideo.load
     ) {
         self.loadingMode = loadingMode
         self.preferences = defaults === UserDefaults.standard ? .shared : ViewerPreferences(defaults: defaults)
         self.readImage = readImage
+        self.readVideo = readVideo
         self.prefetchCache = ImagePrefetchCache(prefetchReader: prefetchImage)
         self.slideshow = slideshow
         self.finderOrderProvider = finderOrderProvider
@@ -89,13 +110,17 @@ final class ImageViewerViewModel: ObservableObject {
         self.fileManager = fileManager
         self.imageTrash = imageTrash
         self.isNavigationOrderReady = finderOrderProvider.isOrderingAvailableImmediately
-        if loadingMode == .immediate {
+        if loadingMode == .immediate && !FolderImageNavigator.isVideo(imageURL) {
             establishNavigator(for: imageURL, preferredOrder: nil)
             _ = load(imageURL: imageURL)
         } else {
-            isNavigationOrderReady = false
-            requestImage(imageURL) { model, loaded in
-                _ = model.applyLoad(imageURL: imageURL, loaded: loaded)
+            if loadingMode == .immediate {
+                establishNavigator(for: imageURL, preferredOrder: nil)
+            } else {
+                isNavigationOrderReady = false
+            }
+            requestMedia(imageURL) { model, loaded in
+                _ = model.applyMediaLoad(url: imageURL, loaded: loaded)
                 if model.isNavigationOrderReady { model.applyPendingNavigation() }
             }
         }
@@ -166,7 +191,7 @@ final class ImageViewerViewModel: ObservableObject {
     }
 
     var imagePixelSizeText: String? {
-        guard image != nil, let size = loadedPixelSize else { return nil }
+        guard hasLoadedMedia, let size = loadedPixelSize else { return nil }
         return "\(Int(size.width)) × \(Int(size.height)) px"
     }
 
@@ -198,7 +223,7 @@ final class ImageViewerViewModel: ObservableObject {
             filename: currentFilename,
             fileSize: fileSizeText,
             pixelSize: imagePixelSizeText,
-            zoom: zoomPercentageText,
+            zoom: isShowingVideo ? nil : zoomPercentageText,
             frameWidth: frameWidth,
             styleMask: styleMask
         )
@@ -215,10 +240,23 @@ final class ImageViewerViewModel: ObservableObject {
     }
 
     var canTrashCurrentImage: Bool {
-        image != nil && isNavigationOrderReady && !isImageLoading && !isScreenshotEditing && !isFolderEmpty
+        hasLoadedMedia && isNavigationOrderReady && !isImageLoading && !isScreenshotEditing && !isFolderEmpty
     }
 
     var canUndoDeletion: Bool { !deletions.isEmpty && !isScreenshotEditing && !isImageLoading }
+
+    func toggleVideoPlayback() {
+        guard isShowingVideo else { return }
+        videoPlayback.togglePlayPause()
+    }
+
+    func pauseVideoPlayback() {
+        videoPlayback.pause()
+    }
+
+    func stopVideoPlayback() {
+        videoPlayback.stop()
+    }
 
     func trashCurrentImage() {
         guard canTrashCurrentImage else { return }
@@ -227,8 +265,10 @@ final class ImageViewerViewModel: ObservableObject {
         let originalURL = currentURL
         let order = navigator?.images ?? [originalURL]
         let index = order.firstIndex(of: originalURL) ?? 0
+        if isShowingVideo { videoPlayback.pause() }
         do {
             let trashedURL = try imageTrash.trash(originalURL)
+            if isShowingVideo { videoPlayback.stop() }
             if let trashedURL {
                 deletions.append(DeletedImage(originalURL: originalURL, trashedURL: trashedURL, order: order))
             }
@@ -279,6 +319,10 @@ final class ImageViewerViewModel: ObservableObject {
             return
         }
         for candidate in candidates where fileManager.fileExists(atPath: candidate.path) {
+            if FolderImageNavigator.isVideo(candidate) {
+                loadAfterDeletion(Array(candidates.drop(while: { $0 != candidate })), order: order + added, originalURL: originalURL)
+                return
+            }
             if load(imageURL: candidate) {
                 establishNavigator(for: candidate, preferredOrder: order + added)
                 return
@@ -292,8 +336,8 @@ final class ImageViewerViewModel: ObservableObject {
             showEmptyFolder(originalURL: originalURL)
             return
         }
-        requestImage(candidate) { model, loaded in
-            if model.applyLoad(imageURL: candidate, loaded: loaded, preservesCurrentImageOnFailure: true) {
+        requestMedia(candidate) { model, loaded in
+            if model.applyMediaLoad(url: candidate, loaded: loaded, preservesCurrentImageOnFailure: true) {
                 model.navigator = FolderImageNavigator(currentImageURL: candidate,
                     snapshot: order.filter { $0 != originalURL }, fileManager: model.fileManager)
             } else {
@@ -304,6 +348,7 @@ final class ImageViewerViewModel: ObservableObject {
 
     private func showEmptyFolder(originalURL: URL) {
         slideshow.stop()
+        videoPlayback.stop()
         navigator = nil
         currentURL = originalURL
         isFolderEmpty = true
@@ -311,6 +356,7 @@ final class ImageViewerViewModel: ObservableObject {
         loadedByteCount = nil
         loadedPixelSize = nil
         image = nil
+        video = nil
         imageOpenFailed = false
         resetViewTransform()
         rotationDegrees = 0
@@ -321,6 +367,7 @@ final class ImageViewerViewModel: ObservableObject {
         guard canUndoDeletion, let deletion = deletions.last else { return }
         prefetchCache.clear()
         slideshow.pause()
+        if isShowingVideo { videoPlayback.pause() }
         do {
             try imageTrash.restore(deletion.trashedURL, to: deletion.originalURL)
             deletions.removeLast()
@@ -328,13 +375,13 @@ final class ImageViewerViewModel: ObservableObject {
             finderOrderTask?.cancel()
             pendingNavigationDirections.removeAll()
             isNavigationOrderReady = true
-            if loadingMode == .immediate {
+            if loadingMode == .immediate && !FolderImageNavigator.isVideo(deletion.originalURL) {
                 establishNavigator(for: deletion.originalURL, preferredOrder: deletion.order)
                 _ = load(imageURL: deletion.originalURL)
             } else {
                 navigator = FolderImageNavigator(currentImageURL: deletion.originalURL, snapshot: deletion.order, fileManager: fileManager)
-                requestImage(deletion.originalURL) { model, loaded in
-                    _ = model.applyLoad(imageURL: deletion.originalURL, loaded: loaded)
+                requestMedia(deletion.originalURL) { model, loaded in
+                    _ = model.applyMediaLoad(url: deletion.originalURL, loaded: loaded)
                 }
             }
             deletionNoticeID = nil
@@ -365,7 +412,7 @@ final class ImageViewerViewModel: ObservableObject {
     }
 
     func navigate(to url: URL) {
-        if loadingMode == .background {
+        if loadingMode == .background || FolderImageNavigator.isVideo(url) {
             requestExternalImage(url, startsNewSession: false)
             return
         }
@@ -383,13 +430,13 @@ final class ImageViewerViewModel: ObservableObject {
     /// External opens start a fresh browsing session; failed loads leave it intact.
     @discardableResult
     func openImage(_ url: URL) -> Bool {
-        if loadingMode == .background {
+        if loadingMode == .background || FolderImageNavigator.isVideo(url) {
             // Accepted asynchronously. Session state changes only after a valid load.
             requestExternalImage(url, startsNewSession: true)
             return true
         }
         let url = url.standardizedFileURL
-        if url == currentURL, image != nil, !isFolderEmpty { return true }
+        if url == currentURL, hasLoadedMedia, !isFolderEmpty { return true }
         guard load(imageURL: url, preservesCurrentImageOnFailure: true) else {
             fileOperationMessage = { L10n.text("无法打开“%1$@”，当前图片已保留。", String(describing: url.lastPathComponent)) }
             return false
@@ -481,6 +528,10 @@ final class ImageViewerViewModel: ObservableObject {
             return
         }
         while let candidate = direction == .previous ? navigator?.previousURL() : navigator?.nextURL() {
+            if FolderImageNavigator.isVideo(candidate) {
+                requestNavigation(direction: direction, wrapping: true, skipsInvalid: false)
+                return
+            }
             if load(imageURL: candidate, preservesCurrentImageWhenMissing: true, direction: direction == .next ? 1 : -1) {
                 return
             }
@@ -518,7 +569,7 @@ final class ImageViewerViewModel: ObservableObject {
         } else {
             candidates = Array(images.prefix(index).reversed()) + (wrapping ? Array(images.dropFirst(index + 1).reversed()) : [])
         }
-        for candidate in candidates {
+        for candidate in candidates where !FolderImageNavigator.isVideo(candidate) {
             if load(imageURL: candidate, preservesCurrentImageOnFailure: true, direction: forward ? 1 : -1) {
                 navigationRevision += 1
                 return true
@@ -535,25 +586,31 @@ final class ImageViewerViewModel: ObservableObject {
         preservesCurrentImageOnFailure: Bool = false,
         direction: Int? = nil
     ) -> Bool {
-        applyLoad(imageURL: imageURL, loaded: LoadedImage.read(imageURL),
-                  preservesCurrentImageWhenMissing: preservesCurrentImageWhenMissing,
-                  preservesCurrentImageOnFailure: preservesCurrentImageOnFailure, direction: direction)
+        applyMediaLoad(url: imageURL, loaded: LoadedImage.read(imageURL).map(LoadedMedia.image),
+                       preservesCurrentImageWhenMissing: preservesCurrentImageWhenMissing,
+                       preservesCurrentImageOnFailure: preservesCurrentImageOnFailure, direction: direction)
+    }
+
+    private func publishMediaLoadResult(succeeded: Bool, pixelSize: CGSize?) {
+        nextMediaLoadResultID += 1
+        mediaLoadResult = MediaLoadResult(id: nextMediaLoadResultID, succeeded: succeeded, pixelSize: pixelSize)
     }
 
     @discardableResult
-    private func applyLoad(
-        imageURL: URL, loaded: LoadedImage?,
+    private func applyMediaLoad(
+        url: URL, loaded: LoadedMedia?,
         preservesCurrentImageWhenMissing: Bool = false,
         preservesCurrentImageOnFailure: Bool = false,
         direction: Int? = nil
     ) -> Bool {
-        let standardizedURL = imageURL.standardizedFileURL
+        let standardizedURL = url.standardizedFileURL
         guard let loaded else {
             if preservesCurrentImageOnFailure { return false }
             if preservesCurrentImageWhenMissing,
                !fileManager.fileExists(atPath: standardizedURL.path) {
                 return false
             }
+            videoPlayback.stop()
             isFolderEmpty = false
             if loadingMode == .background {
                 prefetchCache.didDisplay(standardizedURL, image: nil, retainingPrevious: direction != nil && !slideshow.isActive)
@@ -566,42 +623,77 @@ final class ImageViewerViewModel: ObservableObject {
             loadedByteCount = nil
             loadedPixelSize = nil
             image = nil
+            video = nil
             imageOpenFailed = true
             navigator?.move(to: standardizedURL)
+            publishMediaLoadResult(succeeded: false, pixelSize: nil)
             return false
         }
 
-        if loadingMode == .background {
-            prefetchCache.didDisplay(standardizedURL, image: loaded, retainingPrevious: direction != nil && !slideshow.isActive)
+        switch loaded {
+        case .image(let loadedImage):
+            videoPlayback.stop()
+            if loadingMode == .background {
+                prefetchCache.didDisplay(standardizedURL, image: loadedImage, retainingPrevious: direction != nil && !slideshow.isActive)
+            }
+            isFolderEmpty = false
+            currentURL = standardizedURL
+            applyDefaultDisplayMode(preferences.snapshot.imageDisplayMode)
+            rotationDegrees = 0
+            zoomRequest = nil
+            navigationDirection = direction
+            TransparencyBackground.remember(loadedImage.containsTransparency, for: loadedImage.image)
+            loadedMetadata = loadedImage.metadata
+            loadedByteCount = loadedImage.byteCount
+            loadedPixelSize = loadedImage.pixelSize
+            video = nil
+            image = loadedImage.image
+            imageOpenFailed = false
+            navigator?.move(to: standardizedURL)
+            publishMediaLoadResult(succeeded: true, pixelSize: loadedImage.pixelSize ?? ImageExporter.pixelSize(of: loadedImage.image))
+            return true
+        case .video(let loadedVideo):
+            if loadingMode == .background {
+                prefetchCache.didDisplay(standardizedURL, image: nil, retainingPrevious: direction != nil && !slideshow.isActive)
+            }
+            videoPlayback.load(loadedVideo.url, duration: loadedVideo.duration)
+            isFolderEmpty = false
+            currentURL = standardizedURL
+            resetViewTransform()
+            rotationDegrees = 0
+            zoomRequest = nil
+            navigationDirection = direction
+            loadedMetadata = nil
+            loadedByteCount = loadedVideo.byteCount
+            loadedPixelSize = loadedVideo.pixelSize
+            image = nil
+            video = loadedVideo
+            imageOpenFailed = false
+            navigator?.move(to: standardizedURL)
+            publishMediaLoadResult(succeeded: true, pixelSize: loadedVideo.pixelSize)
+            return true
         }
-        isFolderEmpty = false
-        currentURL = standardizedURL
-        applyDefaultDisplayMode(preferences.snapshot.imageDisplayMode)
-        rotationDegrees = 0
-        zoomRequest = nil
-        navigationDirection = direction
-        TransparencyBackground.remember(loaded.containsTransparency, for: loaded.image)
-        loadedMetadata = loaded.metadata
-        loadedByteCount = loaded.byteCount
-        loadedPixelSize = loaded.pixelSize
-        image = loaded.image
-        imageOpenFailed = false
-        navigator?.move(to: standardizedURL)
-        return true
     }
 
     /// Revision checks apply even when a decoder cannot stop midway through a file.
-    private func requestImage(_ url: URL, completion: @escaping @MainActor (ImageViewerViewModel, LoadedImage?) -> Void) {
+    private func requestMedia(_ url: URL, completion: @escaping @MainActor (ImageViewerViewModel, LoadedMedia?) -> Void) {
         imageLoadRevision += 1
         let revision = imageLoadRevision
         imageLoadTask?.cancel()
         requestedURL = url.standardizedFileURL
         isImageLoading = true
         slideshow.setReady(false)
-        let reader = readImage
+        let imageReader = readImage
+        let videoReader = readVideo
         let cache = prefetchCache
+        let isVideo = FolderImageNavigator.isVideo(url)
         imageLoadTask = Task { [weak self] in
-            let loaded = await cache.load(url, reader: reader)
+            let loaded: LoadedMedia?
+            if isVideo {
+                loaded = await videoReader(url).map(LoadedMedia.video)
+            } else {
+                loaded = await cache.load(url, reader: imageReader).map(LoadedMedia.image)
+            }
             guard !Task.isCancelled, let self, self.imageLoadRevision == revision else { return }
             self.requestedURL = nil
             self.isImageLoading = false
@@ -613,7 +705,7 @@ final class ImageViewerViewModel: ObservableObject {
     private func requestExternalImage(_ url: URL, startsNewSession: Bool) {
         prefetchCache.clear()
         let url = url.standardizedFileURL
-        if url == currentURL, image != nil, !isFolderEmpty {
+        if url == currentURL, hasLoadedMedia, !isFolderEmpty {
             // Reopening the displayed file supersedes a pending replacement,
             // while preserving its zoom, editing state and session identity.
             imageLoadRevision += 1
@@ -625,8 +717,9 @@ final class ImageViewerViewModel: ObservableObject {
             return
         }
         slideshow.pause()
-        requestImage(url) { model, loaded in
-            guard model.applyLoad(imageURL: url, loaded: loaded, preservesCurrentImageOnFailure: true) else {
+        if isShowingVideo { videoPlayback.pause() }
+        requestMedia(url) { model, loaded in
+            guard model.applyMediaLoad(url: url, loaded: loaded, preservesCurrentImageOnFailure: true) else {
                 model.fileOperationMessage = { L10n.text("无法打开“%1$@”，当前图片已保留。", String(describing: url.lastPathComponent)) }
                 return
             }
@@ -656,8 +749,11 @@ final class ImageViewerViewModel: ObservableObject {
             candidates = Array(images.prefix(index).reversed()) + (wrapping ? Array(images.dropFirst(index).reversed()) : [])
         }
         guard images.count > 1, !candidates.isEmpty else { return false }
-        let eligible = skipsInvalid ? candidates.filter { $0 != currentURL } : candidates
+        let eligible = skipsInvalid
+            ? candidates.filter { $0 != currentURL && !FolderImageNavigator.isVideo($0) }
+            : candidates
         guard !eligible.isEmpty else { return false }
+        if isShowingVideo { videoPlayback.pause() }
         loadNavigationCandidates(eligible, direction: direction, skipsInvalid: skipsInvalid)
         return true
     }
@@ -667,14 +763,14 @@ final class ImageViewerViewModel: ObservableObject {
             if slideshow.isActive { slideshow.stop() }
             return
         }
-        requestImage(candidate) { model, loaded in
+        requestMedia(candidate) { model, loaded in
             let exists = model.fileManager.fileExists(atPath: candidate.path)
             if loaded == nil, !exists || skipsInvalid {
                 model.navigator?.removeFromSnapshot(candidate)
                 model.loadNavigationCandidates(Array(candidates.dropFirst()), direction: direction, skipsInvalid: skipsInvalid)
                 return
             }
-            let displayed = model.applyLoad(imageURL: candidate, loaded: loaded, direction: direction == .next ? 1 : -1)
+            let displayed = model.applyMediaLoad(url: candidate, loaded: loaded, direction: direction == .next ? 1 : -1)
             if displayed, !model.slideshow.isActive {
                 model.prefetchCache.prefetch(direction == .next ? model.navigator?.nextURL() : model.navigator?.previousURL())
             }

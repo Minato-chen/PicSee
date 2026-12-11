@@ -353,3 +353,9 @@
 "无法计算" = "Unavailable";
 
 "图片信息" = "Image Info";
+
+"播放视频" = "Play Video";
+"暂停视频" = "Pause Video";
+"静音" = "Mute";
+"取消静音" = "Unmute";
+"播放进度" = "Playback Progress";

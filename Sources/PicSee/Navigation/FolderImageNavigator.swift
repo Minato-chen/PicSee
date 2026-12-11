@@ -1,14 +1,18 @@
 import Foundation
 
 final class FolderImageNavigator {
-    static let supportedExtensions: Set<String> = [
+    static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v"
+    ]
+
+    static let supportedExtensions: Set<String> = Set([
         "jpg", "jpeg", "png", "gif", "heic", "tif", "tiff", "bmp", "webp",
         "raw", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2",
         "raf", "orf", "rw2", "rwl", "pef", "3fr", "fff", "iiq", "mos",
         "mrw", "x3f", "erf", "kdc", "dcr",
         "avif", "svg", "ico", "icns", "jp2", "j2k", "jpf", "jpx",
         "psd", "psb", "tga", "dds", "exr", "hdr", "jxl"
-    ]
+    ]).union(videoExtensions)
 
     private(set) var images: [URL]
     private(set) var currentIndex: Int
@@ -70,6 +74,11 @@ final class FolderImageNavigator {
     static func isSupportedImage(_ url: URL) -> Bool {
         let pathExtension = url.pathExtension.lowercased()
         return !pathExtension.isEmpty && supportedExtensions.contains(pathExtension)
+    }
+
+    static func isVideo(_ url: URL) -> Bool {
+        let pathExtension = url.pathExtension.lowercased()
+        return !pathExtension.isEmpty && videoExtensions.contains(pathExtension)
     }
 
     func previousURL() -> URL? {
